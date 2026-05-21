@@ -35,7 +35,11 @@ export default function RideHistory() {
               <div key={ride._id} className="bg-[#111] border border-[#222] rounded-2xl p-6 space-y-3">
                 <div className="flex justify-between items-start">
                   <div>
-                    <p className="text-sm text-gray-400 capitalize">{ride.status}</p>
+                    <p className="text-sm text-gray-400 capitalize">
+                      {ride.status === "completed" && ride.payment?.status === "Paid in Cash"
+                        ? "Completed & Paid in Cash"
+                        : ride.status}
+                    </p>
                     <p className="text-lg font-medium">{ride.rideType}</p>
                   </div>
                   <div className="text-right">

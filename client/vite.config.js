@@ -8,7 +8,7 @@ export default defineConfig({
     proxy: {
       '/api': {
         // Use IPv4 loopback to avoid Windows resolving localhost -> ::1
-        target: 'http://127.0.0.1:5000',
+        target: 'http://127.0.0.1:5002',
         changeOrigin: true,
       }
     }

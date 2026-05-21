@@ -18,6 +18,9 @@ const sendTokenResponse = (user, statusCode, res) => {
       role: user.role,
       rating: user.rating,
       vehicle: user.vehicle,
+      guardianPhone: user.guardianPhone || "",
+      guardianShareActive: user.guardianShareActive || false,
+      guardianShareMode: user.guardianShareMode || "night",
     },
   });
 };
@@ -92,4 +95,103 @@ exports.login = async (req, res, next) => {
 // GET /api/auth/me
 exports.getMe = async (req, res) => {
   res.status(200).json({ success: true, user: req.user });
+};
+
+// PUT /api/auth/guardian
+exports.updateGuardianSettings = async (req, res, next) => {
+  try {
+    const { guardianPhone, guardianShareActive, guardianShareMode, emergencyContact } = req.body;
+    const mongoose = require('mongoose');
+
+    if (mongoose.connection.readyState !== 1) {
+      const { users } = require('../utils/memoryDB');
+      const userIndex = users.findIndex(u => u._id.toString() === req.user._id.toString());
+      if (userIndex !== -1) {
+        users[userIndex].guardianPhone = guardianPhone !== undefined ? guardianPhone : users[userIndex].guardianPhone;
+        users[userIndex].guardianShareActive = guardianShareActive !== undefined ? guardianShareActive : users[userIndex].guardianShareActive;
+        users[userIndex].guardianShareMode = guardianShareMode !== undefined ? guardianShareMode : users[userIndex].guardianShareMode;
+        if (emergencyContact) {
+          users[userIndex].emergencyContact = {
+            name: emergencyContact.name || users[userIndex].emergencyContact?.name,
+            phone: emergencyContact.phone || users[userIndex].emergencyContact?.phone,
+          };
+        }
+        
+        res.status(200).json({
+          success: true,
+          user: {
+            id: users[userIndex]._id,
+            name: users[userIndex].name,
+            email: users[userIndex].email,
+            role: users[userIndex].role,
+            rating: users[userIndex].rating,
+            vehicle: users[userIndex].vehicle,
+            guardianPhone: users[userIndex].guardianPhone || "",
+            guardianShareActive: users[userIndex].guardianShareActive || false,
+            guardianShareMode: users[userIndex].guardianShareMode || "night",
+            emergencyContact: users[userIndex].emergencyContact || { name: "", phone: "" },
+          }
+        });
+        return;
+      }
+    }
+
+
+    
+    if (mongoose.connection.readyState !== 1) {
+      const { users } = require('../utils/memoryDB');
+      const userIndex = users.findIndex(u => u._id.toString() === req.user._id.toString());
+      if (userIndex !== -1) {
+        users[userIndex].guardianPhone = guardianPhone !== undefined ? guardianPhone : users[userIndex].guardianPhone;
+        users[userIndex].guardianShareActive = guardianShareActive !== undefined ? guardianShareActive : users[userIndex].guardianShareActive;
+        users[userIndex].guardianShareMode = guardianShareMode !== undefined ? guardianShareMode : users[userIndex].guardianShareMode;
+        
+        res.status(200).json({
+          success: true,
+          user: {
+            id: users[userIndex]._id,
+            name: users[userIndex].name,
+            email: users[userIndex].email,
+            role: users[userIndex].role,
+            rating: users[userIndex].rating,
+            vehicle: users[userIndex].vehicle,
+            guardianPhone: users[userIndex].guardianPhone || "",
+            guardianShareActive: users[userIndex].guardianShareActive || false,
+            guardianShareMode: users[userIndex].guardianShareMode || "night",
+          }
+        });
+        return;
+      }
+    }
+
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    // Update emergency contact if provided
+    if (emergencyContact) {
+      user.emergencyContact = {
+        name: emergencyContact.name || user.emergencyContact?.name,
+        phone: emergencyContact.phone || user.emergencyContact?.phone,
+      };
+    }
+    await user.save();
+
+    res.status(200).json({
+      success: true,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        rating: user.rating,
+        vehicle: user.vehicle,
+        guardianPhone: user.guardianPhone || "",
+        guardianShareActive: user.guardianShareActive || false,
+        guardianShareMode: user.guardianShareMode || "night",
+        emergencyContact: user.emergencyContact || { name: "", phone: "" },
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
 };

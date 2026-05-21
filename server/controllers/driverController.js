@@ -69,7 +69,7 @@ exports.getEarnings = async (req, res, next) => {
     if (mongoose.connection.readyState !== 1) {
       const recentRides = allRides.filter(r => r.driver === req.user._id && r.status === "completed" && (r.payment?.status === "paid" || true))
         .sort((a, b) => new Date(b.completedAt || b.createdAt || b._id) - new Date(a.completedAt || a.createdAt || a._id))
-        .slice(0,10);
+        .slice(0, 10);
       const totalEarnings = recentRides.reduce((sum, ride) => sum + (ride.fare?.total || 0), 0);
       res.status(200).json({ success: true, totalEarnings, recentRides });
       return;
@@ -77,10 +77,9 @@ exports.getEarnings = async (req, res, next) => {
     const rides = await Ride.find({
       driver: req.user._id,
       status: "completed",
-      "payment.status": "paid",
-    }).select("fare payment").sort({ completedAt: -1 }).limit(10);
+    }).select("fare payment completedAt").sort({ completedAt: -1 }).limit(10);
 
-    const totalEarnings = rides.reduce((sum, ride) => sum + ride.fare.total, 0);
+    const totalEarnings = rides.reduce((sum, ride) => sum + (ride.fare?.total || 0), 0);
 
     res.status(200).json({ success: true, totalEarnings, recentRides: rides });
   } catch (error) {
@@ -101,7 +100,6 @@ exports.getEarningsSummary = async (req, res, next) => {
     const rides = await Ride.find({
       driver: req.user._id,
       status: "completed",
-      $or: [{ "payment.status": "paid" }, { "payment.method": "cash" }],
     }).select("fare completedAt createdAt distance");
 
     const summarize = (fromDate) => {
@@ -129,7 +127,13 @@ exports.toggleOnline = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
     user.isOnline = !user.isOnline;
-    user.lastLocationUpdatedAt = user.isOnline ? new Date() : user.lastLocationUpdatedAt;
+    // CRITICAL: reset driverStatus to "available" when going online
+    // Without this, drivers stay stuck with "In Ride" from a previous ride
+    // and become invisible to the ride-matching query in createRide
+    if (user.isOnline) {
+      user.driverStatus = "available";
+      user.lastLocationUpdatedAt = new Date();
+    }
     await user.save();
 
     const io = req.app.get("io");
@@ -166,13 +170,17 @@ exports.updateLocation = async (req, res, next) => {
 // GET /api/drivers/wallet
 exports.getWalletSummary = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user._id).select("walletBalance");
-    const transactions = await WalletTransaction.find({ user: req.user._id })
+    const { getOrCreateWallet } = require("./walletController");
+    const Transaction = require("../models/Transaction");
+
+    const wallet = await getOrCreateWallet(req.user._id);
+    const transactions = await Transaction.find({ user: req.user._id })
       .sort({ createdAt: -1 })
       .limit(20);
+
     res.status(200).json({
       success: true,
-      balance: user?.walletBalance || 0,
+      balance: wallet?.balance || 0,
       transactions,
     });
   } catch (error) {
@@ -183,24 +191,33 @@ exports.getWalletSummary = async (req, res, next) => {
 // POST /api/drivers/wallet/withdraw
 exports.requestWithdrawal = async (req, res, next) => {
   try {
+    const Wallet = require("../models/Wallet");
+    const Transaction = require("../models/Transaction");
+
     const amount = Number(req.body.amount || 0);
     if (!amount || amount <= 0) {
       return res.status(400).json({ message: "Valid withdrawal amount is required" });
     }
-    const user = await User.findById(req.user._id);
-    if (!user || user.walletBalance < amount) {
+
+    const wallet = await Wallet.findOne({ user: req.user._id });
+    if (!wallet || wallet.balance < amount) {
       return res.status(400).json({ message: "Insufficient wallet balance" });
     }
-    user.walletBalance -= amount;
-    await user.save();
-    await WalletTransaction.create({
+
+    wallet.balance -= amount;
+    await wallet.save();
+
+    await Transaction.create({
+      wallet: wallet._id,
       user: req.user._id,
-      type: "withdrawal",
+      type: "debit",
       amount,
-      status: "pending",
+      balanceAfter: wallet.balance,
+      category: "withdrawal",
       description: "Driver withdrawal requested",
     });
-    res.status(200).json({ success: true, balance: user.walletBalance });
+
+    res.status(200).json({ success: true, balance: wallet.balance });
   } catch (error) {
     next(error);
   }
@@ -356,11 +373,11 @@ exports.getDriverDashboard = async (req, res, next) => {
     const todayEarnings = todayCompletedRides.reduce((sum, ride) => sum + (ride.fare?.total || 0), 0);
     const ridesCount = completedRides.length;
 
-    const riderRatings = completedRides
-      .map((ride) => ride.rating?.riderRating)
+    const driverRatingsList = completedRides
+      .map((ride) => ride.rating?.driverRating)
       .filter((value) => typeof value === "number");
-    const averageRiderRating = riderRatings.length
-      ? Number((riderRatings.reduce((sum, value) => sum + value, 0) / riderRatings.length).toFixed(1))
+    const averageDriverRating = driverRatingsList.length
+      ? Number((driverRatingsList.reduce((sum, value) => sum + value, 0) / driverRatingsList.length).toFixed(1))
       : null;
 
     res.status(200).json({
@@ -378,8 +395,8 @@ exports.getDriverDashboard = async (req, res, next) => {
         ridesCount,
       },
       ratings: {
-        average: averageRiderRating,
-        count: riderRatings.length,
+        average: averageDriverRating,
+        count: driverRatingsList.length,
       },
       activeRide,
       history: historyRides,

@@ -59,6 +59,7 @@ const rideSchema = new mongoose.Schema(
     requestExpiresAt: Date,
     rejectedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     scheduledAt: Date,
+    reminderSent: { type: Boolean, default: false },
     fare: {
       baseFare: { type: Number, default: 50 },
       distanceFare: { type: Number, default: 0 },
@@ -68,8 +69,8 @@ const rideSchema = new mongoose.Schema(
     },
     promoCode: String,
     payment: {
-      method: { type: String, enum: ["cash", "card", "wallet"], default: "cash" },
-      status: { type: String, enum: ["pending", "paid", "failed"], default: "pending" },
+      method: { type: String, enum: ["cash", "card", "wallet", "upi"], default: "cash" },
+      status: { type: String, enum: ["pending", "paid", "failed", "Paid in Cash", "Paid Successfully via UPI ✅"], default: "pending" },
       transactionId: String,
       paidAt: Date,
     },
@@ -125,6 +126,12 @@ const rideSchema = new mongoose.Schema(
       type: String,
       default: "",
       trim: true,
+    },
+    cabinPreferences: {
+      temperature: { type: Number, default: 22 },
+      protocol: { type: String, enum: ["silent", "polite", "chatty"], default: "polite" },
+      scent: { type: String, enum: ["none", "lavender", "sandalwood"], default: "none" },
+      musicMood: { type: String, enum: ["none", "jazz", "symphony", "pop"], default: "none" },
     },
     startedAt: Date,
     completedAt: Date,

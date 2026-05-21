@@ -34,7 +34,7 @@ const transactionSchema = new mongoose.Schema(
     },
     category: {
       type: String,
-      enum: ["ride_payment", "ride_earning", "top_up", "refund", "bonus"],
+      enum: ["ride_payment", "ride_earning", "top_up", "refund", "bonus", "withdrawal"],
       default: "ride_payment",
     },
     ride: {

@@ -23,7 +23,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["rider", "driver"],
+      enum: ["rider", "driver", "admin"],
       default: "rider",
     },
     phone: {
@@ -34,6 +34,11 @@ const userSchema = new mongoose.Schema(
     isOnline: {
       type: Boolean,
       default: false,
+    },
+    driverStatus: {
+      type: String,
+      enum: ["available", "busy", "In Ride"],
+      default: "available",
     },
     location: {
       type: {
@@ -71,6 +76,18 @@ const userSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    // The driver's real UPI ID where money should be credited
+    upiId: {
+      type: String,
+      trim: true,
+      default: "velour.driver@ybl",
+    },
+    // Custom static QR Code image URL for the driver
+    qrCodeUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     // Driver profile verification/KYC flags.
     verification: {
       status: {
@@ -93,6 +110,9 @@ const userSchema = new mongoose.Schema(
       name: { type: String, trim: true },
       phone: { type: String, trim: true },
     },
+    guardianPhone: { type: String, trim: true, default: "" },
+    guardianShareActive: { type: Boolean, default: false },
+    guardianShareMode: { type: String, enum: ["day", "night"], default: "night" },
     pushTokens: [{ type: String, trim: true }],
     lastLocationUpdatedAt: Date,
   },

@@ -181,7 +181,14 @@ export default function Wallet() {
         <div className="bg-[#111] border border-[#222] rounded-2xl overflow-hidden">
           {/* Header + tabs */}
           <div className="px-5 pt-5 pb-3 border-b border-[#1e1e1e]">
-            <h2 className="text-sm font-semibold tracking-wide mb-3">Transaction History</h2>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-semibold tracking-wide">Recent Transactions</h2>
+              <button onClick={() => navigate("/transactions")}
+                className="text-xs text-gray-400 hover:text-white border border-[#2a2a2a]
+                  hover:border-[#555] px-3 py-1.5 rounded-full transition-all">
+                View all →
+              </button>
+            </div>
             <div className="flex gap-2">
               {[["all","All"],["credit","Credits"],["debit","Debits"]].map(([val, label]) => (
                 <button key={val} onClick={() => setTab(val)}

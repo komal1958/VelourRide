@@ -10,7 +10,7 @@ const walletSchema = new mongoose.Schema(
     },
     balance: {
       type: Number,
-      default: 200,           // ₹200 welcome bonus for every new user
+      default: 5000,           // ₹5000 welcome bonus for every new user
       min: [0, "Balance cannot go below zero"],
     },
   },

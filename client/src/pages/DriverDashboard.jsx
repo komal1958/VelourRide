@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { io } from "socket.io-client";
 import api from "../services/api";
@@ -19,6 +20,7 @@ import {
 
 export default function DriverDashboard() {
   const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const [isOnline, setIsOnline]       = useState(false);
   const [rideRequest, setRideRequest] = useState(null);
   const [activeRide, setActiveRide]   = useState(null);
@@ -28,6 +30,10 @@ export default function DriverDashboard() {
   const [locationStatus, setLocationStatus]   = useState("");
   const [earningsSummary, setEarningsSummary] = useState(null);
   const [wallet, setWallet] = useState({ balance: 0, transactions: [] });
+  const [withdrawAmount, setWithdrawAmount] = useState(0);
+  const [showWithdraw, setShowWithdraw] = useState(false);
+  const [withdrawSuccess, setWithdrawSuccess] = useState(null);
+  const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [verification, setVerification] = useState({ status: "notSubmitted", documents: [] });
   const [scheduledRides, setScheduledRides] = useState([]);
@@ -39,8 +45,38 @@ export default function DriverDashboard() {
   const [loadingRequestedRides, setLoadingRequestedRides] = useState(false);
   const [requestActionLoading, setRequestActionLoading] = useState(false);
   const [navLoading, setNavLoading] = useState(false);
+  const [cabinAlert, setCabinAlert] = useState({ message: "", active: false, preferences: null });
   const watchRef = useRef(null);
   const activeRideId = activeRide?.rideId || activeRide?._id;
+
+  const getProtocolDetails = (p) => {
+    if (p === "silent") return { label: "Silent Protocol", emoji: "🔇" };
+    if (p === "chatty") return { label: "Conversational", emoji: "💬" };
+    return { label: "Polite Protocol", emoji: "🤝" };
+  };
+
+  const getScentDetails = (s) => {
+    if (s === "lavender") return { label: "English Lavender", emoji: "🌸" };
+    if (s === "sandalwood") return { label: "Sandalwood", emoji: "🪵" };
+    return { label: "No Scent", emoji: "🍃" };
+  };
+
+  const getSoundscapeDetails = (m) => {
+    if (m === "jazz") return { label: "Lounge Jazz", emoji: "🎷" };
+    if (m === "symphony") return { label: "Classic Symphony", emoji: "🎻" };
+    if (m === "pop") return { label: "Ambient Chill", emoji: "🎵" };
+    return { label: "Silence", emoji: "🔇" };
+  };
+
+  // Auto-dismiss cabin alert banner
+  useEffect(() => {
+    if (cabinAlert.active) {
+      const timer = setTimeout(() => {
+        setCabinAlert((prev) => ({ ...prev, active: false }));
+      }, 6000);
+      return () => clearTimeout(timer);
+    }
+  }, [cabinAlert.active]);
 
   // Chat
   const [chatOpen,  setChatOpen]  = useState(false);
@@ -109,7 +145,7 @@ export default function DriverDashboard() {
           api.get("/drivers/heatmap"),
           api.get("/rides/history"),
         ]);
-        setEarningsSummary(earningsSummaryRes.data);
+        setEarningsSummary(prev => ({ ...prev, ...earningsSummaryRes.data }));
         setWallet(walletRes.data);
         setNotifications(notifRes.data.notifications || []);
         setVerification(verifyRes.data.verification || { status: "notSubmitted", documents: [] });
@@ -140,7 +176,7 @@ export default function DriverDashboard() {
   useEffect(() => { chatOpenRef.current = chatOpen; }, [chatOpen]);
 
   useEffect(() => {
-    const s = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:5000");
+const s = io(import.meta.env.VITE_SOCKET_URL || "http://localhost:5002");
     setSocket(s);
     socketRef.current = s;
     if (user?.id) s.emit("joinUser", user.id);
@@ -175,8 +211,27 @@ export default function DriverDashboard() {
       );
     });
 
+    s.on("cabinPreferencesUpdated", ({ preferences }) => {
+      setActiveRide((prev) => {
+        if (!prev) return prev;
+        return { ...prev, cabinPreferences: preferences };
+      });
+      setCabinAlert({
+        message: "VIP Guest updated cabin preferences",
+        active: true,
+        preferences: preferences,
+      });
+    });
+
     return () => s.disconnect();
   }, [user?.id]);
+
+  useEffect(() => {
+    if (activeRideId && socket) {
+      socket.emit("joinRide", activeRideId);
+      console.log("[Driver] Joined socket room for active ride:", activeRideId);
+    }
+  }, [activeRideId, socket]);
 
   // ── Live GPS tracking — runs while driver is online ───────────────────────
   useEffect(() => {
@@ -455,13 +510,35 @@ export default function DriverDashboard() {
   };
 
   const withdrawFromWallet = async () => {
-    const amount = Number(prompt("Enter withdrawal amount"));
-    if (!amount) return;
+    if (!withdrawAmount || withdrawAmount <= 0 || isWithdrawing) return;
+    setIsWithdrawing(true);
     try {
-      const { data } = await api.post("/drivers/wallet/withdraw", { amount });
-      setWallet((prev) => ({ ...prev, balance: data.balance }));
+      const { data } = await api.post("/drivers/wallet/withdraw", { amount: withdrawAmount });
+      setWallet((prev) => ({ 
+        ...prev, 
+        balance: data.balance,
+        transactions: [
+          {
+            _id: Date.now().toString(),
+            type: "debit",
+            amount: withdrawAmount,
+            createdAt: new Date().toISOString(),
+            category: "withdrawal",
+            description: "Driver withdrawal requested",
+          },
+          ...prev.transactions
+        ]
+      }));
+      setWithdrawSuccess(withdrawAmount);
+      setShowWithdraw(false);
+      setWithdrawAmount(0);
+      
+      // Auto dismiss success popup quickly so they don't wait
+      setTimeout(() => setWithdrawSuccess(null), 1500);
     } catch (err) {
       alert(err?.response?.data?.message || "Withdrawal failed");
+    } finally {
+      setIsWithdrawing(false);
     }
   };
 
@@ -511,22 +588,69 @@ export default function DriverDashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-black text-white">
+    <div className="min-h-screen bg-luxe-black text-luxe-silver font-sans relative">
+      {/* Background ambient lighting */}
+      <div className="absolute inset-0 pointer-events-none bg-velour-gradient opacity-50"></div>
+
+      {/* Floating Cabin Sync Alert Banner */}
+      {cabinAlert.active && (
+        <div className="fixed top-20 left-4 right-4 z-50 max-w-md mx-auto animate-fade-in">
+          <div className="glass-card border border-luxe-gold/40 bg-[#0c0c0c]/95 p-4 rounded-2xl shadow-[0_0_25px_rgba(212,175,55,0.25)] flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <span className="text-xl animate-pulse">✨</span>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-luxe-gold">Cabin Sync Update</p>
+                <p className="text-xs text-white mt-0.5 font-medium">VIP Guest adjusted cabin settings</p>
+                {cabinAlert.preferences && (
+                  <div className="flex flex-wrap gap-1.5 mt-2 text-[9px]">
+                    <span className="bg-luxe-gold/15 border border-luxe-gold/30 px-2 py-0.5 rounded-lg text-luxe-gold font-mono font-bold">
+                      🌡️ {cabinAlert.preferences.temperature}°C
+                    </span>
+                    <span className="bg-luxe-gold/15 border border-luxe-gold/30 px-2 py-0.5 rounded-lg text-luxe-gold capitalize font-semibold">
+                      🤝 {cabinAlert.preferences.protocol}
+                    </span>
+                    <span className="bg-luxe-gold/15 border border-luxe-gold/30 px-2 py-0.5 rounded-lg text-luxe-gold capitalize font-semibold">
+                      🌸 {cabinAlert.preferences.scent} scent
+                    </span>
+                    <span className="bg-luxe-gold/15 border border-luxe-gold/30 px-2 py-0.5 rounded-lg text-luxe-gold capitalize font-semibold font-sans">
+                      🎵 {cabinAlert.preferences.musicMood === "none" ? "silence" : cabinAlert.preferences.musicMood}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+            <button 
+              onClick={() => setCabinAlert(prev => ({ ...prev, active: false }))}
+              className="text-luxe-silver/60 hover:text-white text-xs font-bold border border-white/5 bg-white/5 hover:bg-white/10 w-7 h-7 rounded-full flex items-center justify-center transition-all shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
-      <div className="border-b border-[#1a1a1a] px-6 py-4 flex justify-between items-center">
+      <div className="relative z-10 border-b border-luxe-gray/50 px-6 py-4 flex justify-between items-center bg-luxe-dark/80 backdrop-blur-md shadow-luxe">
         <div>
-          <h1 className="text-lg tracking-[0.2em] font-light">VELOUR</h1>
-          <p className="text-xs text-gray-600 tracking-widest">DRIVER</p>
+          <h1 className="text-xl tracking-[0.25em] font-light text-white font-serif">VELOUR</h1>
+          <p className="text-[10px] text-luxe-gold tracking-widest uppercase font-semibold">Driver Elite</p>
         </div>
         <div className="flex items-center gap-4">
-          <span className="text-sm text-gray-400">{user?.name?.split(" ")[0]}</span>
-          <button onClick={logout} className="text-xs text-gray-600 hover:text-white transition-colors">
+          {user?.role === "admin" && (
+            <button onClick={() => navigate("/admin")}
+              className="flex items-center gap-1.5 bg-luxe-gold/15 border border-luxe-gold/30 hover:border-luxe-gold/70 rounded-full px-3 py-1.5 transition-all duration-300 shadow-luxe-gold/10">
+              <span className="text-sm">👑</span>
+              <span className="text-xs font-semibold text-luxe-gold">Admin HQ</span>
+            </button>
+          )}
+          <span className="text-sm text-luxe-silver/80 font-medium">{user?.name?.split(" ")[0]}</span>
+          <button onClick={logout} className="text-xs text-luxe-gold-muted hover:text-luxe-gold transition-colors font-medium border border-luxe-gold/20 px-3 py-1.5 rounded-lg hover:bg-luxe-gold/10">
             Sign out
           </button>
         </div>
       </div>
 
-      <div className="max-w-md mx-auto px-6 py-8 space-y-6">
+      <div className="max-w-md mx-auto px-6 py-8 space-y-6 relative z-10 animate-fade-in">
         <DriverEarningsPanel
           earnings={{
             total: earningsSummary?.total ?? earnings.total,
@@ -538,71 +662,143 @@ export default function DriverDashboard() {
 
         {/* Earnings breakdown */}
         {earningsSummary && (
-          <div className="bg-[#111] border border-[#222] rounded-2xl p-4">
-            <p className="text-xs text-gray-400 tracking-widest mb-3">EARNINGS BREAKDOWN</p>
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-[#181818] rounded-xl p-2">
-                <p className="text-[10px] text-gray-500">Today</p>
-                <p className="text-sm font-semibold">₹{earningsSummary.daily?.total || 0}</p>
+          <div className="glass-card rounded-3xl p-5 border border-luxe-gold/20 shadow-luxe-gold">
+            <p className="text-[10px] text-luxe-gold-muted tracking-[0.2em] mb-4 font-semibold">EARNINGS BREAKDOWN</p>
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="bg-luxe-gray/50 rounded-2xl p-3 border border-white/5 shadow-sm hover:border-luxe-gold/30 transition-colors">
+                <p className="text-[10px] text-luxe-silver/60 uppercase tracking-wide">Today</p>
+                <p className="text-lg font-serif font-bold text-white mt-1">₹{earningsSummary.daily?.total || 0}</p>
               </div>
-              <div className="bg-[#181818] rounded-xl p-2">
-                <p className="text-[10px] text-gray-500">Week</p>
-                <p className="text-sm font-semibold">₹{earningsSummary.weekly?.total || 0}</p>
+              <div className="bg-luxe-gray/50 rounded-2xl p-3 border border-white/5 shadow-sm hover:border-luxe-gold/30 transition-colors">
+                <p className="text-[10px] text-luxe-silver/60 uppercase tracking-wide">Week</p>
+                <p className="text-lg font-serif font-bold text-white mt-1">₹{earningsSummary.weekly?.total || 0}</p>
               </div>
-              <div className="bg-[#181818] rounded-xl p-2">
-                <p className="text-[10px] text-gray-500">Month</p>
-                <p className="text-sm font-semibold">₹{earningsSummary.monthly?.total || 0}</p>
+              <div className="bg-luxe-gray/50 rounded-2xl p-3 border border-white/5 shadow-sm hover:border-luxe-gold/30 transition-colors">
+                <p className="text-[10px] text-luxe-silver/60 uppercase tracking-wide">Month</p>
+                <p className="text-lg font-serif font-bold text-transparent bg-clip-text bg-gold-gradient mt-1">₹{earningsSummary.monthly?.total || 0}</p>
               </div>
             </div>
           </div>
         )}
 
         {/* Wallet */}
-        <div className="bg-[#111] border border-[#222] rounded-2xl p-4">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-gray-400 tracking-widest">WALLET</p>
-            <button onClick={withdrawFromWallet} className="text-[11px] px-2 py-1 rounded border border-[#333] text-gray-300 hover:text-white">
-              Withdraw
+        <div className="bg-luxe-gradient border border-white/10 rounded-3xl p-5 shadow-luxe relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-32 h-32 bg-luxe-gold/5 blur-[50px] rounded-full pointer-events-none"></div>
+          <div className="flex justify-between items-center relative z-10">
+            <p className="text-[10px] text-luxe-silver/60 tracking-[0.2em] font-semibold">WALLET BALANCE</p>
+            <button onClick={() => setShowWithdraw(!showWithdraw)} className={`text-xs px-3 py-1.5 rounded-lg border font-medium transition-all shadow-sm ${showWithdraw ? "border-red-500/40 text-red-400 hover:bg-red-500 hover:text-white" : "border-luxe-gold/40 text-luxe-gold hover:bg-luxe-gold hover:text-black"}`}>
+              {showWithdraw ? "Cancel" : "Withdraw"}
             </button>
           </div>
-          <p className="text-2xl font-bold mt-2">₹{wallet.balance || 0}</p>
-          <p className="text-[11px] text-gray-500 mt-1">Recent transactions: {wallet.transactions?.length || 0}</p>
+          <p className="text-3xl font-serif font-bold mt-3 text-white relative z-10">₹{wallet.balance || 0}</p>
+          
+          {showWithdraw && (
+            <div className="mt-4 pt-4 border-t border-white/10 relative z-10 animate-fade-in">
+              <div className="flex justify-between items-center mb-2">
+                <p className="text-xs text-luxe-silver">Select Amount:</p>
+                <p className="text-sm font-bold text-luxe-gold">₹{withdrawAmount}</p>
+              </div>
+              <input 
+                type="range" 
+                min="0" 
+                max={wallet.balance || 0} 
+                step="10" 
+                value={withdrawAmount} 
+                onChange={(e) => setWithdrawAmount(Number(e.target.value))}
+                className="w-full accent-luxe-gold cursor-pointer mb-3"
+              />
+              <button 
+                onClick={withdrawFromWallet} 
+                disabled={!withdrawAmount || withdrawAmount <= 0 || isWithdrawing}
+                className="w-full bg-gold-gradient text-luxe-black font-bold py-2.5 rounded-xl uppercase tracking-wider text-[11px] disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-luxe-gold"
+              >
+                {isWithdrawing ? "Processing..." : "Confirm Withdrawal"}
+              </button>
+            </div>
+          )}
+
+          <div className="mt-5 relative z-10">
+            <p className="text-[10px] text-luxe-gold-muted mt-1.5 font-medium uppercase tracking-widest mb-3 border-b border-white/5 pb-2">Recent transactions</p>
+            <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+              {wallet.transactions?.length === 0 ? (
+                <p className="text-xs text-luxe-silver/50 italic">No recent transactions</p>
+              ) : (
+                wallet.transactions?.slice(0, 5).map(txn => (
+                  <div key={txn._id} className="flex justify-between items-center bg-black/20 p-2 rounded-lg border border-white/5">
+                    <div>
+                      <p className="text-[11px] text-white capitalize">{(txn.category || "withdrawal").replace("_", " ")}</p>
+                      <p className="text-[9px] text-luxe-silver/50">{new Date(txn.createdAt).toLocaleDateString()}</p>
+                    </div>
+                    <p className={`text-xs font-bold ${txn.type === 'credit' ? 'text-green-400' : 'text-red-400'}`}>
+                      {txn.type === 'credit' ? '+' : '-'}₹{txn.amount}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
 
-        {/* Verification + SOS */}
-        <div className="grid grid-cols-2 gap-3">
-          <div className="bg-[#111] border border-[#222] rounded-2xl p-4">
-            <p className="text-xs text-gray-400 tracking-widest">VERIFICATION</p>
-            <p className="text-sm mt-2 capitalize">{verification.status || "notSubmitted"}</p>
-            {verification.status !== "approved" && (
-              <button onClick={submitVerification} className="mt-3 text-[11px] px-2 py-1 rounded border border-[#333] text-gray-300 hover:text-white">
-                Submit docs
+        {/* Success Popup */}
+        {withdrawSuccess && (
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center" style={{ backgroundColor: 'rgba(0,0,0,0.85)' }}>
+            <div className="bg-luxe-dark border-2 border-luxe-gold rounded-3xl p-8 text-center max-w-sm w-full mx-4 shadow-2xl relative">
+              <div className="w-16 h-16 bg-green-500/20 border border-green-500 rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg className="w-8 h-8 text-green-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+              <h2 className="text-2xl font-bold text-white mb-2">Withdrawal Successful!</h2>
+              <p className="text-sm text-gray-400 mb-4">You have successfully withdrawn</p>
+              <p className="text-4xl text-luxe-gold font-bold mb-8">₹{withdrawSuccess}</p>
+              <button 
+                onClick={() => setWithdrawSuccess(null)}
+                className="w-full bg-luxe-gold hover:bg-yellow-500 text-black py-3 rounded-xl font-bold tracking-widest text-sm uppercase transition-all"
+              >
+                Close
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Verification + SOS */}
+        <div className="grid grid-cols-2 gap-4">
+          <div className="bg-luxe-dark border border-luxe-gray rounded-3xl p-4 shadow-sm hover:border-white/20 transition-colors">
+            <p className="text-[10px] text-luxe-silver/60 tracking-[0.2em] font-semibold">VERIFICATION</p>
+            <div className="flex items-center gap-2 mt-2">
+              <span className={`w-2 h-2 rounded-full ${verification.status === "approved" ? "bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.5)]" : "bg-amber-500"}`}></span>
+              <p className="text-sm font-medium capitalize text-white">{verification.status || "notSubmitted"}</p>
+            </div>
+            {verification.status !== "approved" && (
+              <button onClick={submitVerification} className="mt-4 w-full text-[11px] px-2 py-2 rounded-xl bg-white/5 border border-white/10 text-luxe-silver hover:bg-white/10 transition-colors">
+                Submit Docs
+              </button>
+
             )}
           </div>
-          <button onClick={triggerSOS} className="bg-red-500/10 border border-red-500/40 rounded-2xl p-4 text-left hover:bg-red-500/20 transition-colors">
-            <p className="text-xs text-red-300 tracking-widest">EMERGENCY</p>
-            <p className="text-sm font-semibold mt-2 text-red-200">SOS Alert</p>
-            <p className="text-[11px] text-red-300/80 mt-1">Send emergency signal now</p>
+          <button onClick={triggerSOS} className="bg-luxe-dark border border-red-500/20 rounded-3xl p-4 text-left hover:bg-red-500/5 hover:border-red-500/40 transition-colors shadow-sm">
+            <p className="text-[10px] text-red-400 tracking-[0.2em] font-semibold">EMERGENCY</p>
+            <p className="text-sm font-semibold mt-2 text-white">SOS Alert</p>
+            <p className="text-[10px] text-luxe-silver/60 mt-1">Send distress signal</p>
           </button>
         </div>
 
         {/* Online toggle */}
-        <div className="bg-[#111] border border-[#222] rounded-2xl p-6 space-y-3">
+        <div className="bg-luxe-dark border border-luxe-gray rounded-3xl p-6 space-y-4 shadow-luxe">
           <div className="flex justify-between items-center">
             <div>
-              <p className="text-sm font-medium text-white">
-                {isOnline ? "You are online" : "You are offline"}
+              <p className="text-base font-serif font-medium text-white">
+                {isOnline ? "You are Online" : "You are Offline"}
               </p>
-              <p className="text-xs text-gray-500 mt-1">
-                {isOnline ? "Accepting ride requests" : "Toggle to start accepting rides"}
+              <p className="text-xs text-luxe-silver/60 mt-1">
+                {isOnline ? "Awaiting VIP requests..." : "Toggle to start accepting rides"}
               </p>
             </div>
             <button
               onClick={toggleOnline}
-              className={`w-14 h-7 rounded-full transition-colors relative ${isOnline ? "bg-white" : "bg-[#333]"}`}
+              className={`w-14 h-7 rounded-full transition-all relative ${isOnline ? "bg-luxe-gold shadow-[0_0_15px_rgba(212,175,55,0.4)]" : "bg-luxe-gray border border-white/10"}`}
             >
-              <span className={`absolute top-1 w-5 h-5 rounded-full transition-all ${isOnline ? "right-1 bg-black" : "left-1 bg-[#666]"}`} />
+              <span className={`absolute top-1 w-5 h-5 rounded-full transition-all ${isOnline ? "right-1 bg-black" : "left-1 bg-white/50"}`} />
             </button>
           </div>
           {/* Live location status */}
@@ -613,42 +809,46 @@ export default function DriverDashboard() {
 
         {/* Incoming ride request */}
         {rideRequest && (
-          <div className="bg-[#111] border border-white rounded-2xl p-5 space-y-4">
+          <div className="bg-luxe-dark border-2 border-luxe-gold rounded-3xl p-6 space-y-5 shadow-[0_0_30px_rgba(212,175,55,0.15)] animate-fade-in relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-full h-1 bg-gold-gradient"></div>
             <div className="flex items-center justify-between">
-              <p className="text-xs text-gray-400 tracking-widest">NEW RIDE REQUEST</p>
-              <span className={`text-xs font-semibold ${requestTimer <= 8 ? "text-red-400" : "text-amber-300"}`}>
-                expires in {requestTimer}s
+              <p className="text-[10px] text-luxe-gold-muted tracking-[0.2em] font-bold">VIP RIDE REQUEST</p>
+              <span className={`text-[11px] font-bold px-2 py-1 rounded border ${requestTimer <= 8 ? "text-red-400 border-red-500/30 bg-red-500/10 animate-pulse" : "text-luxe-gold border-luxe-gold/30 bg-luxe-gold/10"}`}>
+                {requestTimer}s REMAINING
               </span>
             </div>
-            <div className="space-y-2">
-              <div className="flex gap-2 text-sm">
-                <span className="text-gray-500 w-20">Pickup</span>
-                <span className="text-white">{rideRequest.pickup?.address}</span>
+            <div className="space-y-3 bg-luxe-black p-4 rounded-2xl border border-white/5">
+              <div className="flex gap-3 text-sm items-center">
+                <span className="w-2 h-2 rounded-full bg-white shrink-0"></span>
+                <span className="text-luxe-silver truncate">{rideRequest.pickup?.address}</span>
               </div>
-              <div className="flex gap-2 text-sm">
-                <span className="text-gray-500 w-20">Drop-off</span>
-                <span className="text-white">{rideRequest.destination?.address}</span>
+              <div className="w-0.5 h-3 bg-luxe-gray ml-1"></div>
+              <div className="flex gap-3 text-sm items-center">
+                <span className="w-2 h-2 rounded-full border-2 border-luxe-gold shrink-0"></span>
+                <span className="text-luxe-silver truncate">{rideRequest.destination?.address}</span>
               </div>
-              <div className="flex gap-2 text-sm">
-                <span className="text-gray-500 w-20">Fare</span>
-                <span className="text-white font-medium">₹{rideRequest.fare?.total}</span>
+            </div>
+            <div className="flex justify-between items-end px-2">
+              <div>
+                <p className="text-[10px] text-luxe-silver/50 tracking-widest uppercase mb-1">Estimated Fare</p>
+                <p className="text-3xl font-serif font-bold text-transparent bg-clip-text bg-gold-gradient">₹{rideRequest.fare?.total}</p>
               </div>
-              <div className="flex gap-2 text-sm">
-                <span className="text-gray-500 w-20">Type</span>
-                <span className="text-white capitalize inline-flex items-center gap-1.5">
-                  <VehicleIcon vehicleType={rideRequest.rideType} size={14} color="#9CA3AF" />
+              <div className="text-right">
+                <p className="text-[10px] text-luxe-silver/50 tracking-widest uppercase mb-1">Class</p>
+                <span className="text-white capitalize inline-flex items-center gap-1.5 font-medium">
+                  <VehicleIcon vehicleType={rideRequest.rideType} size={16} color="#D4AF37" />
                   {rideRequest.rideType}
                 </span>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3 pt-2">
+            <div className="grid grid-cols-2 gap-3 pt-3">
               <button onClick={rejectRide}
-                className="py-3 rounded-xl border border-[#333] text-gray-400 text-sm hover:border-[#555] transition-colors">
+                className="py-3.5 rounded-xl border border-luxe-gray text-luxe-silver/60 text-sm hover:text-white hover:bg-white/5 transition-all font-medium tracking-wide">
                 Decline
               </button>
               <button onClick={acceptRide}
-                className="py-3 rounded-xl bg-white text-black text-sm font-medium hover:bg-gray-100 transition-colors">
-                Accept
+                className="py-3.5 rounded-xl bg-gold-gradient text-luxe-black text-sm font-bold shadow-luxe-gold hover:opacity-90 transition-all tracking-wide">
+                Accept Ride
               </button>
             </div>
           </div>
@@ -708,6 +908,63 @@ export default function DriverDashboard() {
                     <VehicleIcon vehicleType={activeRide.rideType} size={14} color="#9CA3AF" />
                     {activeRide.rideType || "standard"}
                   </span>
+                </div>
+              </div>
+
+              {/* LuxeCabin Preferences HUD */}
+              <div className="mt-4 pt-4 border-t border-[#1e1e1e]/80 space-y-3">
+                <div className="flex justify-between items-center">
+                  <p className="text-[10px] text-luxe-gold uppercase tracking-[0.2em] font-semibold">✨ Guest Cabin Preferences</p>
+                  <span className="text-[9px] bg-luxe-gold/10 border border-luxe-gold/25 px-2 py-0.5 rounded text-luxe-gold uppercase tracking-wider font-mono">Live Sync</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {/* Climate */}
+                  <div className="bg-luxe-gray/30 border border-white/5 rounded-xl p-2.5 flex items-center gap-3">
+                    <span className="text-xl">🌡️</span>
+                    <div>
+                      <p className="text-[9px] text-luxe-silver/40 uppercase tracking-wider font-semibold">Climate</p>
+                      <p className="text-xs font-semibold text-white font-mono">{activeRide.cabinPreferences?.temperature ?? 22}°C</p>
+                    </div>
+                  </div>
+                  {/* Protocol */}
+                  {(() => {
+                    const { label, emoji } = getProtocolDetails(activeRide.cabinPreferences?.protocol);
+                    return (
+                      <div className="bg-luxe-gray/30 border border-white/5 rounded-xl p-2.5 flex items-center gap-3">
+                        <span className="text-xl">{emoji}</span>
+                        <div>
+                          <p className="text-[9px] text-luxe-silver/40 uppercase tracking-wider font-semibold">Etiquette</p>
+                          <p className="text-xs font-semibold text-white">{label}</p>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {/* Scent */}
+                  {(() => {
+                    const { label, emoji } = getScentDetails(activeRide.cabinPreferences?.scent);
+                    return (
+                      <div className="bg-luxe-gray/30 border border-white/5 rounded-xl p-2.5 flex items-center gap-3">
+                        <span className="text-xl">{emoji}</span>
+                        <div>
+                          <p className="text-[9px] text-luxe-silver/40 uppercase tracking-wider font-semibold">Aroma</p>
+                          <p className="text-xs font-semibold text-white">{label}</p>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {/* Soundscape */}
+                  {(() => {
+                    const { label, emoji } = getSoundscapeDetails(activeRide.cabinPreferences?.musicMood);
+                    return (
+                      <div className="bg-luxe-gray/30 border border-white/5 rounded-xl p-2.5 flex items-center gap-3">
+                        <span className="text-xl">{emoji}</span>
+                        <div>
+                          <p className="text-[9px] text-luxe-silver/40 uppercase tracking-wider font-semibold">Soundscape</p>
+                          <p className="text-xs font-semibold text-white">{label}</p>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="space-y-2 pt-2">
@@ -872,33 +1129,61 @@ export default function DriverDashboard() {
         )}
 
         {/* Scheduled rides */}
-        <div className="bg-[#111] border border-[#222] rounded-2xl p-4">
-          <p className="text-xs text-gray-400 tracking-widest mb-2">SCHEDULED RIDES</p>
+        <div className="bg-luxe-dark border border-luxe-gray rounded-3xl p-6 shadow-luxe">
+          <p className="text-[10px] text-luxe-silver/60 uppercase tracking-[0.2em] font-semibold mb-4">SCHEDULED VIP RIDES</p>
           {scheduledRides.length === 0 ? (
-            <p className="text-xs text-gray-600">No upcoming scheduled rides</p>
+            <p className="text-xs text-luxe-silver/40 text-center py-4">No upcoming scheduled rides</p>
           ) : (
-            scheduledRides.slice(0, 3).map((ride) => (
-              <div key={ride._id} className="text-xs text-gray-300 py-1 border-b border-[#1a1a1a] last:border-0">
-                {new Date(ride.scheduledAt).toLocaleString()} - {ride.pickup?.address}
-              </div>
-            ))
+            <div className="space-y-3">
+              {scheduledRides.slice(0, 3).map((ride) => (
+                <div key={ride._id} className="bg-luxe-gray/20 border border-white/5 rounded-2xl p-4 flex justify-between items-center hover:bg-luxe-gray/40 transition-colors">
+                  <div>
+                    <p className="text-sm font-serif text-white">{new Date(ride.scheduledAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</p>
+                    <p className="text-xs text-luxe-silver/60 mt-1 truncate max-w-[200px]">{ride.pickup?.address}</p>
+                  </div>
+                  <button 
+                    onClick={async () => {
+                      try {
+                        await api.put(`/rides/${ride._id}/status`, { status: "accepted" });
+                        window.location.reload();
+                      } catch (err) {
+                        console.error(err);
+                      }
+                    }}
+                    className="text-[10px] uppercase tracking-widest font-bold px-4 py-2 rounded-xl bg-gold-gradient text-luxe-black shadow-luxe-gold hover:opacity-90 transition-all"
+                  >
+                    Start
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 
         {/* Notifications */}
-        <div className="bg-[#111] border border-[#222] rounded-2xl p-4">
-          <p className="text-xs text-gray-400 tracking-widest mb-2">NOTIFICATIONS</p>
-          {notifications.slice(0, 4).map((n) => (
-            <button
-              key={n._id}
-              onClick={() => markAsRead(n._id)}
-              className="w-full text-left py-2 border-b border-[#1a1a1a] last:border-0"
-            >
-              <p className={`text-xs ${n.read ? "text-gray-500" : "text-white"}`}>{n.title || "Update"}</p>
-              <p className="text-[11px] text-gray-600">{n.message}</p>
-            </button>
-          ))}
-          {notifications.length === 0 && <p className="text-xs text-gray-600">No notifications yet</p>}
+        <div className="bg-luxe-dark border border-luxe-gray rounded-3xl p-6 shadow-luxe relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-32 h-32 bg-luxe-gold/5 blur-[40px] rounded-full pointer-events-none"></div>
+          <p className="text-[10px] text-luxe-silver/60 uppercase tracking-[0.2em] font-semibold mb-4 relative z-10">NOTIFICATIONS</p>
+          <div className="space-y-3 relative z-10">
+            {notifications.length === 0 ? (
+              <p className="text-xs text-luxe-silver/40 text-center py-4">No notifications yet</p>
+            ) : (
+              notifications.slice(0, 4).map((n) => (
+                <button
+                  key={n._id}
+                  onClick={() => markAsRead(n._id)}
+                  className={`w-full text-left p-4 rounded-2xl border transition-all ${
+                    n.read 
+                      ? "bg-luxe-gray/20 border-white/5 opacity-60" 
+                      : "bg-luxe-gray/40 border-luxe-gold/20 shadow-sm shadow-luxe-gold/5 hover:border-luxe-gold/40"
+                  }`}
+                >
+                  <p className={`text-sm font-serif ${n.read ? "text-luxe-silver/60" : "text-white font-semibold"}`}>{n.title || "Update"}</p>
+                  <p className="text-xs text-luxe-silver/80 mt-1 leading-relaxed">{n.message}</p>
+                </button>
+              ))
+            )}
+          </div>
         </div>
 
         {/* Heatmap demand zones */}
